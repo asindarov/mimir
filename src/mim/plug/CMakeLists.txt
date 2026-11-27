@@ -16,6 +16,7 @@ set(MIM_PLUGINS
     opt
     option
     ord
+    pcuda
     refly
     regex
     tensor

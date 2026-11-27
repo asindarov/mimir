@@ -106,6 +106,7 @@ extern lam _default_compile (): compile.Phase =
         // llvm
         compile.named "ll.emit",
         compile.named "nvptx.emit",
+        compile.named "pcuda.emit",
 
         // x86
         compile.cond "x86" (compile.named "ll.drop_hints"),

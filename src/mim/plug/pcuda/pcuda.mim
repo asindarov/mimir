@@ -1,0 +1,21 @@
+/// # The pcuda Plugin {#pcuda}
+///
+/// @see mim::plug::pcuda
+///
+/// An LLVM backend that targets [AdaptiveCpp](https://github.com/AdaptiveCpp/AdaptiveCpp)'s portable CUDA (pCUDA) runtime.
+///
+/// [TOC]
+///
+/// ## Dependencies
+///
+plugin gpu;
+plugin opt;
+import compile;
+///
+/// ## Phases
+///
+/// ### emit
+///
+/// Emits the LLVM IR for the host code and all kernels of the current world into one module.
+///
+axm emit: compile.Phase;
