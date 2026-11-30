@@ -1,14 +1,29 @@
 #include "mim/plug/pcuda/pcuda.h"
 
+#include <format>
 #include <iostream>
+#include <iterator>
+#include <ostream>
 #include <print>
+#include <string_view>
 
 #include <mim/phase.h>
 #include <mim/plugin.h>
+#include <mim/world.h>
 
 #include <mim/plug/gpu/gpu.h>
 
 namespace mim::plug::pcuda {
+
+namespace {
+constexpr std::string_view Markers[] = {"hipsycl_sscp_kernel", "hipsycl_sscp_outlining", "acpp_free_kernel"};
+constexpr auto Annotation            = "{ ptr, ptr, ptr, i32, ptr }";
+
+void emit_metadata_string(std::ostream& os, std::string_view name, std::string_view str) {
+    std::println(os, "{} = private unnamed_addr constant [{} x i8] c\"{}\\00\", section\"llvm.metadata\"", name,
+                 str.size() + 1, str);
+}
+} // namespace
 
 class Emit : public Phase {
 public:
@@ -18,11 +33,29 @@ public:
         for (auto mut : world().externals().muts())
             find_kernels(mut);
 
-        for (auto kernel : kernels_)
-            std::println(std::cout, "pcuda.emit: kernel {}: {}", kernel->unique_name(), kernel->type());
+        emit_annotations(std::cout);
     }
 
 private:
+    void emit_annotations(std::ostream& os) {
+        if (kernels_.empty()) return;
+
+        for (size_t i = 0; i != std::size(Markers); ++i)
+            emit_metadata_string(os, std::format("@.pcuda.marker.{}", i), Markers[i]);
+        emit_metadata_string(os, "@.pcuda.src", world().name() ? world().name().str() : "a");
+
+        std::print(os, "@llvm.global.annotations = appending global [{} x {}] [", kernels_.size() * std::size(Markers),
+                   Annotation);
+        auto sep = "\n";
+        for (auto kernel : kernels_)
+            for (size_t i = 0; i != std::size(Markers); ++i) {
+                std::print(os, "{}    {} {{ ptr @{}, ptr @.pcuda.marker.{}, ptr @.pcuda.src, i32 0, ptr null }}", sep,
+                           Annotation, kernel->unique_name(), i);
+                sep = ",\n";
+            }
+        std::println(os, "\n], section \"llvm.metadata\"");
+    }
+
     void find_kernels(const Def* def) {
         if (auto [_, ins] = analyzed_.emplace(def); !ins) return;
 
