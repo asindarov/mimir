@@ -6,6 +6,8 @@
 #include <mim/phase.h>
 #include <mim/plugin.h>
 
+#include <mim/plug/gpu/gpu.h>
+
 namespace mim::plug::pcuda {
 
 class Emit : public Phase {
@@ -13,9 +15,28 @@ public:
     using Phase::Phase;
 
     void start() override {
-        auto name = world().name() ? world().name().str() : "a";
-        std::println(std::cout, "pcuda.emit: nothing to emit yet for world '{}'", name);
+        for (auto mut : world().externals().muts())
+            find_kernels(mut);
+
+        for (auto kernel : kernels_)
+            std::println(std::cout, "pcuda.emit: kernel {}: {}", kernel->unique_name(), kernel->type());
     }
+
+private:
+    void find_kernels(const Def* def) {
+        if (auto [_, ins] = analyzed_.emplace(def); !ins) return;
+
+        for (auto d : def->deps())
+            find_kernels(d);
+
+        if (auto launch = Axm::isa<gpu::launch>(def)) {
+            auto kernel = launch->decurry()->decurry()->arg();
+            kernels_.emplace(kernel->expect_mut<Lam>("the kernel passed to `gpu.launch` to be a mutable lambda"));
+        }
+    }
+
+    DefSet analyzed_;
+    LamSet kernels_;
 };
 
 } // namespace mim::plug::pcuda
