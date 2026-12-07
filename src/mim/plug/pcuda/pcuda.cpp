@@ -30,6 +30,8 @@ constexpr auto Pcuda_Memcpy             = "pcudaMemcpy";
 constexpr auto Pcuda_Device_Synchronize = "pcudaDeviceSynchronize";
 constexpr auto Mim_Pcuda_Launch_Config  = "mim_pcuda_launch_config";
 constexpr auto Pcuda_Rt_Module          = "pcuda_rt.ll";
+constexpr auto Mim_Pcuda_Group_Id       = "mim_pcuda_group_id";
+constexpr auto Mim_Pcuda_Item_Id        = "mim_pcuda_item_id";
 
 constexpr int Memcpy_Host_To_Device = 1;
 constexpr int Memcpy_Device_To_Host = 2;
@@ -39,12 +41,8 @@ void emit_metadata_string(std::ostream& os, std::string_view name, std::string_v
                  str.size() + 1, str);
 }
 
-// A first-class aggregate parameter breaks AdaptiveCpp's device bitcode, so a tuple is passed element-wise.
-DefVec kernel_args(const Def* arg) {
-    if (auto sigma = arg->type()->isa<Sigma>()) return DefVec(arg->projs(sigma->num_ops()));
-    return DefVec{arg};
-}
-
+// AdaptiveCpp cannot load a kernel that takes a struct or array by value, so a tuple becomes one parameter per element.
+DefVec kernel_args(const Def* arg) { return DefVec(arg->projs()); }
 } // namespace
 
 class Emitter : public ll::Emitter {
@@ -66,9 +64,9 @@ public:
     std::string prepare() override {
         if (!kernels_.contains(root())) return Super::prepare();
 
-        auto kernel = root();
-        auto arg    = kernel->var(9, 7);
-        auto params = kernel_args(arg);
+        auto kernel                                              = root();
+        auto [m1, m3, m4, m5, group_id, item_id, smem, arg, ret] = kernel->vars<9>();
+        auto params                                              = kernel_args(arg);
 
         std::print(func_impls_, "define void {}(", id(kernel));
         auto sep = "";
@@ -79,6 +77,10 @@ public:
             sep = ", ";
         }
         std::println(func_impls_, ") {{");
+
+        auto& entry = lam2bb_[kernel];
+        bind_work_item_id(entry, group_id, Mim_Pcuda_Group_Id);
+        bind_work_item_id(entry, item_id, Mim_Pcuda_Item_Id);
 
         return kernel->unique_name();
     }
@@ -104,6 +106,20 @@ public:
     }
 
 private:
+    void bind_work_item_id(ll::BB& entry, const Def* var, std::string_view wrapper) {
+        declare_rt("i64 @{}()", wrapper);
+
+        auto name = id(var);
+        auto type = convert(var->type());
+        auto wide = entry.assign(name + "i64", "call i64 @{}()", wrapper);
+
+        // LLVM rejects a `trunc` to the same width.
+        if (type == "i64")
+            locals_[var] = wide;
+        else
+            locals_[var] = entry.assign(name, "trunc i64 {} to {}", wide, type);
+    }
+
     // pCUDA has no explicit setup; the runtime starts on its first call.
     std::string emit_init(const App* init) { return emit_unsafe(init->arg()); }
 
@@ -259,7 +275,7 @@ public:
         auto out     = Out(path);
         auto emitter = Emitter(world(), *out.os());
         emitter.rt_mode(rt);
-        if (rt == ll::Emitter::Rt::embed) emitter.load_rt_module(Pcuda_Rt_Module);
+        emitter.load_rt_module(Pcuda_Rt_Module);
         emitter.run();
     }
 };
@@ -271,7 +287,6 @@ using namespace mim;
 // clang-format off
 static constexpr PluginArg known_args[] = {
     {"o=<file>, output=<file>", "Writes the LLVM IR to `<file>` instead of the default `<world>.ll`/`a.ll`; `<file>` may be `-` for stdout."},
-    {"rt=embed, rt=extern",     "How the C runtime wrappers reach the output: `embed` (default) splices their LLVM IR into the module; `extern` only `declare`s them and leaves linking to you."},
 };
 // clang-format on
 
