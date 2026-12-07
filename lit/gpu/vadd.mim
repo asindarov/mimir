@@ -1,0 +1,79 @@
+// RUN: %mim %s -p opt
+// RUN: %mim %s -p pcuda -X pcuda:o=- | %FileCheck %s
+
+plugin core;
+plugin gpu;
+plugin math;
+plugin mem;
+
+use core.ops.u.w;
+
+con kernel (m1: gpu.GlobalM, m3: gpu.SharedM, m4: gpu.ConstM, m5: gpu.LocalM,
+            group_id: Idx 4, item_id: Idx 256, (), (a b c: gpu.GlobalPtr «1000; math.F32»),
+            return: Cn [gpu.GlobalM, gpu.SharedM, gpu.ConstM, gpu.LocalM]) =
+    let i = (core.bitcast I32 group_id) * 256I32 + (core.bitcast I32 item_id);
+    (skip, body)#(i < 1000I32) m1
+    where
+        con body (m1: gpu.GlobalM) =
+            let idx = core.bitcast (Idx 1000) i;
+            let (m1, x) = mem.load (m1, mem.lea (a, idx));
+            let (m1, y) = mem.load (m1, mem.lea (b, idx));
+            let m1 = mem.store (m1, mem.lea (c, idx), math.arith.add 0 (x, y));
+            return (m1, m3, m4, m5);
+        con skip (m1: gpu.GlobalM) = return (m1, m3, m4, m5);
+    end;
+
+extern fun main (m0: mem.M 0, argc: I32, argv: mem.Ptr0 «core.idx2nat argc; mem.Ptr0 mem.Char»)
+: [mem.M 0, I32] =
+    let (m0, a) = mem.alloc («1000; math.F32», 0) m0;
+    let (m0, b) = mem.alloc («1000; math.F32», 0) m0;
+    let (m0, c) = mem.alloc («1000; math.F32», 0) m0;
+    fill (m0, 0I32)
+    where
+        con fill (m0: mem.M 0, i: I32) =
+            (launch, body)#(i < 1000I32) m0
+            where
+                con body (m0: mem.M 0) =
+                    let idx = core.bitcast (Idx 1000) i;
+                    let x = math.conv.u2f math.f32 i;
+                    let m0 = mem.store (m0, mem.lea (a, idx), x);
+                    let m0 = mem.store (m0, mem.lea (b, idx), math.arith.mul 0 (2.0:math.F32, x));
+                    fill (m0, i + 1I32);
+            end;
+        con launch (m0: mem.M 0) =
+            let (m0, m1, m4) = gpu.init m0;
+            let (m1, d_a) = mem.alloc («1000; math.F32», 1) m1;
+            let (m1, d_b) = mem.alloc («1000; math.F32», 1) m1;
+            let (m1, d_c) = mem.alloc («1000; math.F32», 1) m1;
+            let (m0, m1) = gpu.copy_to_device.block (m0, m1, a, d_a);
+            let (m0, m1) = gpu.copy_to_device.block (m0, m1, b, d_b);
+            ret (m0, m1, m4) = gpu.launch (4, 256, gpu.default_stream) kernel (d_a, d_b, d_c) $ (m0, m1, m4);
+            let (m0, m1) = gpu.copy_to_host.block (m0, m1, d_c, c);
+            let m1 = mem.free (m1, d_a);
+            let m1 = mem.free (m1, d_b);
+            let m1 = mem.free (m1, d_c);
+            let m0 = gpu.deinit (m0, m1, m4);
+            check (m0, 0I32, 0I32);
+        con check (m0: mem.M 0, i errors: I32) =
+            (done, body)#(i < 1000I32) m0
+            where
+                con body (m0: mem.M 0) =
+                    let idx = core.bitcast (Idx 1000) i;
+                    let (m0, x) = mem.load (m0, mem.lea (c, idx));
+                    let expected = math.arith.mul 0 (3.0:math.F32, math.conv.u2f math.f32 i);
+                    let bad = core.bitcast I32 (math.cmp.une 0 (x, expected));
+                    check (m0, i + 1I32, errors + bad);
+                con done (m0: mem.M 0) =
+                    let m0 = mem.free (m0, a);
+                    let m0 = mem.free (m0, b);
+                    let m0 = mem.free (m0, c);
+                    return (m0, (1I32, 42I32)#(errors == 0I32));
+            end;
+    end;
+
+// CHECK-DAG: c"hipsycl_sscp_kernel\00"
+// CHECK-DAG: call void @mim_pcuda_launch_config(i64 4, i64 256, i64 0, ptr null)
+// CHECK-DAG: call void @[[KERNEL:kernel_[0-9]+]](ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}})
+// CHECK-DAG: define void @[[KERNEL]](ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}})
+// CHECK-DAG: call i64 @mim_pcuda_group_id()
+// CHECK-DAG: call i64 @mim_pcuda_item_id()

@@ -266,7 +266,6 @@ public:
     void start() override {
         auto path = (world().name() ? world().name().str() : "a") + ".ll";
         if (auto o = arg_value(args(), "o", "output")) path = *o;
-        auto rt = ll::arg_rt(args());
 
         // Without a world split, nothing else turns device `mem.malloc` / `mem.free` into `gpu.alloc` / `gpu.free`.
         auto to_gpu_alloc = Phase::create(world().driver().phases(), world().annex<gpu::host_malloc2gpualloc_repl>());
@@ -274,7 +273,6 @@ public:
 
         auto out     = Out(path);
         auto emitter = Emitter(world(), *out.os());
-        emitter.rt_mode(rt);
         emitter.load_rt_module(Pcuda_Rt_Module);
         emitter.run();
     }
