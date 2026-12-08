@@ -32,6 +32,10 @@ constexpr auto Mim_Pcuda_Launch_Config  = "mim_pcuda_launch_config";
 constexpr auto Pcuda_Rt_Module          = "pcuda_rt.ll";
 constexpr auto Mim_Pcuda_Group_Id       = "mim_pcuda_group_id";
 constexpr auto Mim_Pcuda_Item_Id        = "mim_pcuda_item_id";
+constexpr auto Pcuda_Memcpy_Async       = "pcudaMemcpyAsync";
+constexpr auto Pcuda_Stream_Create      = "pcudaStreamCreate";
+constexpr auto Pcuda_Stream_Destroy     = "pcudaStreamDestroy";
+constexpr auto Pcuda_Stream_Synchronize = "pcudaStreamSynchronize";
 
 constexpr int Memcpy_Host_To_Device = 1;
 constexpr int Memcpy_Device_To_Host = 2;
@@ -102,6 +106,15 @@ public:
         if (auto app = Axm::isa(gpu::copy_to_device::block, def)) return emit_copy_to_device(bb, app);
         if (auto app = Axm::isa(gpu::copy_to_host::block, def)) return emit_copy_to_host(bb, app);
         if (auto app = Axm::isa<gpu::launch>(def)) return emit_launch(bb, app);
+
+        if (auto app = Axm::isa<gpu::stream_init>(def)) return emit_stream_init(bb, app);
+        if (auto app = Axm::isa<gpu::stream_sync>(def)) return emit_stream_sync(bb, app);
+        if (auto app = Axm::isa<gpu::stream_deinit>(def)) return emit_stream_deinit(bb, app);
+        if (auto app = Axm::isa(gpu::alloc::asyn, def)) return emit_alloc_asyn(bb, app);
+        if (auto app = Axm::isa(gpu::free::asyn, def)) return emit_free_asyn(bb, app);
+        if (auto app = Axm::isa(gpu::copy_to_device::asyn, def)) return emit_copy_to_device_asyn(bb, app);
+        if (auto app = Axm::isa(gpu::copy_to_host::asyn, def)) return emit_copy_to_host_asyn(bb, app);
+
         return std::nullopt;
     }
 
@@ -132,16 +145,113 @@ private:
     }
 
     std::string emit_alloc(ll::BB& bb, const App* alloc) {
+        auto mem = alloc->arg();
+        emit_unsafe(mem);
+        return emit_allocate_device(bb, id(alloc), alloc->decurry()->arg());
+    }
+
+    // pCUDA allocates immediately, so the stream plays no role.
+    std::string emit_alloc_asyn(ll::BB& bb, const App* alloc) {
+        auto [mem, stream] = alloc->args<2>();
+        emit_unsafe(mem);
+        return emit_allocate_device(bb, id(alloc), alloc->decurry()->arg());
+    }
+
+    std::string emit_allocate_device(ll::BB& bb, const std::string& name, const Def* type) {
         declare("i32 @{}(ptr, i64)", Pcuda_Allocate_Device);
 
-        auto name = id(alloc);
-        emit_unsafe(alloc->arg());
-        auto size = emit_size_of(alloc->decurry()->arg());
+        auto size = emit_size_of(type);
 
         // The runtime returns the new pointer through an out-parameter.
         auto slot = bb.assign(name + "slot", "alloca ptr");
         bb.assign(name + "res", "call i32 @{}(ptr {}, i64 {})", Pcuda_Allocate_Device, slot, size);
         return bb.assign(name, "load ptr, ptr {}", slot);
+    }
+
+    std::string emit_free_asyn(ll::BB& bb, const App* free) {
+        declare("i32 @{}(ptr)", Pcuda_Free);
+
+        auto name               = id(free);
+        auto [mem, ptr, stream] = free->args<3>();
+        emit_unsafe(mem);
+        auto v_ptr    = emit(ptr);
+        auto v_stream = emit(stream);
+
+        // pCUDA cannot queue a free on a stream, so the work already queued there has to finish first.
+        emit_stream_synchronize(bb, name, v_stream);
+        bb.assign(name + "res", "call i32 @{}(ptr {})", Pcuda_Free, v_ptr);
+        return {};
+    }
+
+    std::string emit_copy_to_device_asyn(ll::BB& bb, const App* copy) {
+        auto [m0, m1, host, device, stream] = copy->args<5>();
+        emit_unsafe(m0);
+        emit_unsafe(m1);
+        emit_memcpy_async(bb, id(copy), copy->decurry()->arg(), device, host, Memcpy_Host_To_Device, stream);
+        return {};
+    }
+
+    std::string emit_copy_to_host_asyn(ll::BB& bb, const App* copy) {
+        auto [m0, m1, device, host, stream] = copy->args<5>();
+        emit_unsafe(m0);
+        emit_unsafe(m1);
+        emit_memcpy_async(bb, id(copy), copy->decurry()->arg(), host, device, Memcpy_Device_To_Host, stream);
+        return {};
+    }
+
+    std::string emit_stream_init(ll::BB& bb, const App* init) {
+        declare("i32 @{}(ptr)", Pcuda_Stream_Create);
+
+        auto [m0, m1, slot] = init->args<3>();
+        emit_unsafe(m0);
+        emit_unsafe(m1);
+        bb.assign(id(init) + "res", "call i32 @{}(ptr {})", Pcuda_Stream_Create, emit(slot));
+        return {};
+    }
+
+    std::string emit_stream_sync(ll::BB& bb, const App* sync) {
+        auto [m0, m1, stream] = sync->args<3>();
+        emit_unsafe(m0);
+        emit_unsafe(m1);
+        emit_stream_synchronize(bb, id(sync), emit(stream));
+        return {};
+    }
+
+    std::string emit_stream_deinit(ll::BB& bb, const App* deinit) {
+        declare("i32 @{}(ptr)", Pcuda_Stream_Destroy);
+
+        auto name             = id(deinit);
+        auto [m0, m1, stream] = deinit->args<3>();
+        emit_unsafe(m0);
+        emit_unsafe(m1);
+        auto v_stream = emit(stream);
+
+        // `pcudaStreamDestroy` does not wait for work still queued on the stream.
+        emit_stream_synchronize(bb, name, v_stream);
+        bb.assign(name + "res", "call i32 @{}(ptr {})", Pcuda_Stream_Destroy, v_stream);
+        return {};
+    }
+
+    void emit_memcpy_async(ll::BB& bb,
+                           const std::string& name,
+                           const Def* type,
+                           const Def* dst,
+                           const Def* src,
+                           int kind,
+                           const Def* stream) {
+        declare("i32 @{}(ptr, ptr, i64, i32, ptr)", Pcuda_Memcpy_Async);
+
+        auto v_dst    = emit(dst);
+        auto v_src    = emit(src);
+        auto v_stream = emit(stream);
+        auto size     = emit_size_of(type);
+        bb.assign(name + "res", "call i32 @{}(ptr {}, ptr {}, i64 {}, i32 {}, ptr {})", Pcuda_Memcpy_Async, v_dst,
+                  v_src, size, kind, v_stream);
+    }
+
+    void emit_stream_synchronize(ll::BB& bb, const std::string& name, const std::string& stream) {
+        declare("i32 @{}(ptr)", Pcuda_Stream_Synchronize);
+        bb.assign(name + "sync", "call i32 @{}(ptr {})", Pcuda_Stream_Synchronize, stream);
     }
 
     std::string emit_free(ll::BB& bb, const App* free) {

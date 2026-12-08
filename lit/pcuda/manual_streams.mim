@@ -1,0 +1,23 @@
+// RUN: %mim %S/../gpu/%{s:stem}.mim -p pcuda -X pcuda:o=- | %FileCheck %s
+
+// CHECK: define i32 @main(
+// CHECK: call i32 @pcudaStreamCreate(ptr
+// CHECK: call i32 @pcudaStreamCreate(ptr
+// CHECK: call i32 @pcudaAllocateDevice(
+// CHECK: call i32 @pcudaMemcpyAsync({{.*}}, i32 1, ptr %[[S1:[0-9_a-zA-Z]+]])
+// CHECK: call i32 @pcudaAllocateDevice(
+// CHECK: call i32 @pcudaMemcpyAsync({{.*}}, i32 1, ptr %[[S2:[0-9_a-zA-Z]+]])
+// CHECK: call void @mim_pcuda_launch_config(i64 4, i64 4, i64 0, ptr %[[S1]])
+// CHECK: call void @{{.*}}kernel{{.*}}(ptr
+// CHECK: call void @mim_pcuda_launch_config(i64 4, i64 4, i64 0, ptr %[[S2]])
+// CHECK: call void @{{.*}}kernel{{.*}}(ptr
+// CHECK: call i32 @pcudaMemcpyAsync({{.*}}, i32 2, ptr %[[S1]])
+// CHECK: call i32 @pcudaMemcpyAsync({{.*}}, i32 2, ptr %[[S2]])
+// CHECK: call i32 @pcudaStreamSynchronize(ptr %[[S1]])
+// CHECK: call i32 @pcudaFree(
+// CHECK: call i32 @pcudaStreamSynchronize(ptr %[[S2]])
+// CHECK: call i32 @pcudaFree(
+// CHECK: call i32 @pcudaStreamDestroy(ptr %[[S1]])
+// CHECK: call i32 @pcudaStreamDestroy(ptr %[[S2]])
+// CHECK: call i32 @pcudaDeviceSynchronize()
+// CHECK: ret i32

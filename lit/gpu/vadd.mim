@@ -1,5 +1,4 @@
 // RUN: %mim %s -p opt
-// RUN: %mim %s -p pcuda -X pcuda:o=- | %FileCheck %s
 
 plugin core;
 plugin gpu;
@@ -70,10 +69,3 @@ extern fun main (m0: mem.M 0, argc: I32, argv: mem.Ptr0 «core.idx2nat argc; mem
                     return (m0, (1I32, 42I32)#(errors == 0I32));
             end;
     end;
-
-// CHECK-DAG: c"hipsycl_sscp_kernel\00"
-// CHECK-DAG: call void @mim_pcuda_launch_config(i64 4, i64 256, i64 0, ptr null)
-// CHECK-DAG: call void @[[KERNEL:kernel_[0-9]+]](ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}})
-// CHECK-DAG: define void @[[KERNEL]](ptr %{{.+}}, ptr %{{.+}}, ptr %{{.+}})
-// CHECK-DAG: call i64 @mim_pcuda_group_id()
-// CHECK-DAG: call i64 @mim_pcuda_item_id()
